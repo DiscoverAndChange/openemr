@@ -58,19 +58,29 @@ residual risk assumes the controls in Section 4 are implemented.
 
 Four hazards sit at **Unacceptable (4–5)** on initial rating and are, in my
 view as reviewer, the ones to escalate. They share a theme: *the instrumentation
-endangering the clinical system itself.*
+endangering the clinical system itself.* H-01 has since been **accepted subject
+to the Section 4 controls** (below); the remaining three stay as build-blockers
+until designed out.
 
-- **H-01 (network interception) is the single most serious finding.** A
-  bug-tracker that silently corrupts or drops a clinical AJAX response — a lab
-  value, an allergy flag, a save acknowledgement — is a direct patient-safety
-  hazard of the worst kind: *the observer breaking the observed*. Wrapping
-  `fetch`/`XHR` is inherently high-risk because response bodies are
-  single-read and timing-sensitive. **Recommendation: do not wrap network
-  calls for v1.** Capture HTTP failures **server-side** (the existing
-  `ApiResponseLoggerListener`/`TerminateEvent` seam) where there is no risk of
-  mutating the client's data path. If client-side AJAX status is ever needed,
-  use a strictly **passive, read-only observer** (`PerformanceObserver` /
-  resource timing), never a wrapper that sits in the data path.
+- **H-01 (network interception) — reviewed and ACCEPTED with mandatory
+  controls (no longer a build-blocker).** The initial recommendation was to
+  drop client network wrapping. On review, the greater clinical hazard is the
+  opposite: a **clinical save failing silently** client-side with no one aware
+  of it. Detecting failed saves — and network/proxy failures the server never
+  sees — is therefore a safety *requirement* that justifies the
+  instrumentation, **provided the observer can never sit in or alter the
+  clinical data path.** The accepted design is a **passive, out-of-band
+  observer**: it reads only response metadata (`status`/`ok`/`url`/headers),
+  **never** the body (no `.json()`/`.text()`/`.clone()`/body-stream access —
+  which removes the single-read-body corruption mechanism *entirely*, rather
+  than merely reducing its likelihood), returns the original response/promise
+  untouched, and does only a synchronous in-memory enqueue; all
+  persistence/transmission happens out of band on the periodic sync. For `XHR`
+  it attaches an additive `loadend` listener, not a handler replacement. With
+  the four test-verified controls in Section 4, H-01's residual risk is
+  **Acceptable (2)**. Residual boundary: this catches HTTP/network save
+  failures, **not** "HTTP 200 but the save logically failed" (needs an
+  app-level signal).
 
 - **H-04 (storage exhaustion → outage).** Loss of access to records is itself a
   catastrophic clinical event. Auto-reporting + SQL-trail + periodic sync are
@@ -95,9 +105,21 @@ hazard, not a software defect, and no amount of code quality mitigates it.
 ## 4. Required controls (to reach the residual ratings above)
 
 **Isolation & fail-open (H-01, H-02, H-03, H-11)**
-- The tracker must **never sit in the clinical data path.** No `fetch`/`XHR`
-  wrapping in v1 (capture HTTP errors server-side). Global handlers must be
-  **pass-through** — observe and return control, never suppress or re-throw.
+- The tracker must **never sit in or alter the clinical data path.** The
+  `fetch`/`XHR` network observer is **passive and out-of-band** (H-01): it reads
+  only response metadata, never the body; returns the original response/promise
+  untouched; does only a synchronous in-memory enqueue, deferring all I/O to the
+  out-of-band periodic sync; and for `XHR` attaches an additive `loadend`
+  listener rather than replacing the app's handlers. These are **safety
+  requirements verified by automated test on every build**:
+  (1) the observer never consumes/locks a response body — the app's
+  `.json()`/`responseText` still succeeds after observation;
+  (2) it never alters status, body, ordering, or timing seen by the caller;
+  (3) an induced throw in observer code never propagates to the caller or
+  breaks the request;
+  (4) install/runtime failure falls back to native `fetch`/`XHR` (fail-open).
+  Global error handlers must likewise be **pass-through** — observe and return
+  control, never suppress or re-throw.
 - **Fail-open everywhere:** if the tracker throws at init or runtime, the EHR
   must continue unaffected; wrap all tracker code in guards; a tracker fault
   must never block page load, navigation, or save.
@@ -159,19 +181,24 @@ hazard, not a software defect, and no amount of code quality mitigates it.
 **Conditionally acceptable as a design direction, subject to the Section 4
 controls — with four changes I would require before any build starts:**
 
-1. **Drop client-side `fetch`/`XHR` wrapping (H-01).** Capture HTTP errors
-   server-side. This removes the most severe hazard entirely rather than
-   mitigating it.
+1. **Permit the client `fetch`/`XHR` observer only as a passive, out-of-band,
+   read-only design (H-01), under the four test-verified controls in Section
+   4.** Detecting failed clinical saves is itself a safety requirement; the
+   controls — chiefly *never touch the response body* — remove the
+   data-corruption mechanism rather than merely reducing its likelihood.
 2. **Make fail-open and a tested, fail-safe kill switch explicit, non-negotiable
    requirements** (H-02, H-03, H-04).
 3. **Specify hostile-input handling for the admin UI and endpoint** (H-07).
 4. **Add the clinical-incident-channel steering and the "technical faults only"
    statement** (H-05, H-12) — a governance control the code cannot provide.
 
-With those, the residual risks fall to Acceptable/low-Undesirable. Without H-01
-and H-05 addressed, I would **not** sign this off: one is a direct path to
-acting on wrong clinical data, the other a direct path to a patient-safety
-incident going unreported.
+With those, the residual risks fall to Acceptable/low-Undesirable. H-01 is
+**accepted conditional on its Section 4 controls being implemented and
+test-verified**; absent those controls (an unconstrained wrapper) it reverts to
+a direct path to acting on wrong clinical data and I would not sign it off. H-05
+remains a hard condition: without the clinical-incident-channel steering I would
+**not** sign this off, as it is a direct path to a patient-safety incident going
+unreported.
 
 **Residual hazards accepted by design** (to be recorded in the deploying
 organisation's safety case): reduced-fidelity post-reload recovery (H-10), and
@@ -182,8 +209,12 @@ the tool's blindness to clinical-logic faults (H-12).
 ## 6. Feedback into the design docs
 
 Proposed changes to the feasibility design arising from this review:
-- **Section 3.1 / 3.5:** remove client `fetch`/`XHR` wrapping; move HTTP-error
-  capture server-side only; add "fail-open" as a stated requirement.
+- **Section 3.1 / 3.5:** implement client HTTP-error capture as a **passive,
+  out-of-band, read-only observer** with the H-01 controls above (not an
+  unconstrained wrapper); add "fail-open" as a stated requirement; add a
+  correlation subsection (Section 3.6) tying client and server captures by
+  session UUID + timestamp (per-request trace id ruled out — no single
+  response/header choke point in OpenEMR without "headers already sent" risk).
 - **Section 6:** add the re-identification caution to the sanitised-export
   discussion.
 - **Section 9:** make error notifications explicitly non-blocking and

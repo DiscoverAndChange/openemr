@@ -12,9 +12,9 @@ precedes that module.
 GlitchTip, Bugsink, OpenReplay, Highlight, Errbit) and why the backend is
 recommended native.
 [`bug-tracker-clinical-safety-hazard-log.md`](./bug-tracker-clinical-safety-hazard-log.md)
-— adversarial DCB0129-style clinical hazard assessment; **raises build-blocking
-findings** (notably: drop client-side `fetch`/`XHR` wrapping) that amend
-Sections 3, 6, 9, and 10 below.
+— adversarial DCB0129-style clinical hazard assessment; raises clinical hazards
+and safety requirements that amend Sections 3, 6, 9, and 10 below (notably the
+out-of-band, read-only network-observer controls for H-01).
 
 ---
 
@@ -135,9 +135,22 @@ The client tracker installs:
 - `window.onerror` and `window.addEventListener('unhandledrejection', …)` —
   capture JS errors with **name, stack trace, source file, line, column**. The
   message string is captured but flagged as PHI-bearing (Section 6).
-- A thin wrapper around `fetch` and `XMLHttpRequest` — record any response with
-  a **non-2xx/3xx status** (access-denied, 500, etc.) as a breadcrumb, and
-  optionally auto-report per config.
+- A **passive, out-of-band network observer** over `fetch` and
+  `XMLHttpRequest` — to detect **failed clinical saves** and other non-2xx/3xx
+  or network-level failures client-side, which the server cannot always see
+  (network drops, proxy/gateway 5xx when PHP is down, aborted/timed-out calls,
+  asset-load failures). It is designed so it can **never** sit in or alter the
+  clinical data path (Hazard H-01): it reads only response **metadata**
+  (`status`/`ok`/`url`/headers), **never** the body (no
+  `.json()`/`.text()`/`.clone()`/body-stream access — which removes the
+  single-read-body corruption mechanism entirely), returns the original
+  response/promise untouched, and does only a synchronous in-memory enqueue onto
+  the breadcrumb ring buffer; all persistence/transmission happens later, out of
+  band, on the periodic sync. For `XMLHttpRequest` it attaches an **additive**
+  `loadend` listener rather than replacing the app's handlers. **Boundary:** this
+  catches HTTP/network save failures, not "HTTP 200 but the save logically
+  failed" — that needs an app-level signal and is out of scope for the generic
+  observer.
 - A bounded **console-error ring buffer** (last N `console.error`/`warn`
   messages) attached to any report for context.
 - A page-visibility / navigation hook — record each page/route with a
@@ -150,6 +163,24 @@ The client tracker installs:
   on continued failure it follows the offline path (Section 9, item 6) —
   notify the user and offer a sanitized download — rather than silently
   persisting PHI.
+
+**Mandatory safety controls for the network observer (Hazard H-01).** Because
+this instruments global `fetch`/`XHR` in a live EHR, the following are **safety
+requirements verified by automated test on every build**, not implementation
+details:
+
+1. the observer never consumes or locks a response body — the app's
+   `.json()`/`responseText` must still succeed after observation;
+2. it never alters status, body, ordering, or timing seen by the caller;
+3. an induced throw in observer code never propagates to the caller or breaks
+   the request;
+4. install/runtime failure falls back to native `fetch`/`XHR` (fail-open),
+   leaving the EHR unaffected.
+
+See the
+[clinical safety hazard log](./bug-tracker-clinical-safety-hazard-log.md)
+(H-01) for the full rationale; the clinical justification is that a **silent
+clinical-save failure** is a greater hazard than the contained observer risk.
 
 ### 3.2 Server-side
 
@@ -257,6 +288,32 @@ sequenceDiagram
         Note over T,L: no exit handler runs —<br/>last periodic sync is the recovery point
     end
 ```
+
+### 3.6 Linking client and server captures (correlation)
+
+A client-side failure (a failed save the network observer caught, a JS error)
+and the server's own record of the same request are most useful stitched
+together. The join key is the **session correlation id** — OpenEMR's
+`session_tracker.uuid` (`SessionTracker`; Sections 7 and 12), already the key the
+breadcrumb buffer is organised under. The client tracker is handed the session
+UUID at injection time (via the `ScriptFilterEvent` data pass or a page meta tag)
+and tags every breadcrumb and report with it; the server already logs each
+request against the session. Reports are correlated at assembly/triage time by
+**(session UUID + timestamp window)**: a client report for session *U* around
+time *T* is matched to the server-side non-2xx captures for *U* in [*T*−Δ, *T*].
+
+**Why not a per-request trace id?** Exact per-request linkage would need a
+request/trace id propagated on every call and echoed by the server. In OpenEMR
+this is not attainable cleanly: responses and headers are emitted from a great
+many places across legacy and modern code, so there is **no single choke point**
+to inject or echo such a header without risking *"headers already sent"*
+failures in the application — an unacceptable regression risk for a diagnostic
+tool. We therefore deliberately accept **session- and time-scoped correlation**
+rather than exact per-request matching. It is sufficient for triage ("what was
+this user doing, and what failed server-side around then?"), carries no
+data-path risk, and leaves the server's response layer entirely unmodified.
+Correlation is ordered by **server receipt time**, not the client clock; both are
+recorded and skew is flagged (Hazard H-10).
 
 ---
 
