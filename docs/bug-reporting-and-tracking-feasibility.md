@@ -164,6 +164,24 @@ The client tracker installs:
   catches HTTP/network save failures, not "HTTP 200 but the save logically
   failed" — that needs an app-level signal and is out of scope for the generic
   observer.
+- **Failed-request payload capture (extended, opt-in).** Because failures don't
+  always land in the server error logs the way we need, on a **non-2xx/3xx or
+  network failure** — and *only* for endpoints **not** under the REST/FHIR API
+  base `/apis/` (those request/response bodies are already captured server-side
+  in `api_log` when `api_log_option = 2`) — the observer may also capture the
+  **request payload** (what the user was trying to save). It is read from the
+  outgoing `fetch`/`XHR` send arguments at call time, so it **never touches the
+  response data path**; it is held transiently and kept only if the response is
+  a failure (a success discards it). Metadata-only by default
+  (`key=<type:length>`), raw only under the `capture_payload_raw` profile
+  (Section 5), encrypted server-side, super-user only. *(Optionally the failure
+  **response** body too — safely re-read from `xhr.responseText`, or `clone()`d
+  for `fetch` only on failure, so any memory cost is bounded to error cases.)*
+  **Limitation:** when the failure is the server/network itself being down, the
+  bug endpoint is likely unreachable too, so the raw payload cannot be sent; per
+  Section 6.6 it must not be persisted raw on the client, so the client crash
+  store keeps only the **safe-mode** shape — you learn that a save of these
+  fields failed, not the values.
 - A bounded **console-error ring buffer** (last N `console.error`/`warn`
   messages) attached to any report for context.
 - A page-visibility / navigation hook — record each page/route with a

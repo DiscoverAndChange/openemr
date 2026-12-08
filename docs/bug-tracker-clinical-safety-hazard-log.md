@@ -86,7 +86,13 @@ condition (below).
   the four test-verified controls in Section 4, H-01's residual risk is
   **Acceptable (2)**. Residual boundary: this catches HTTP/network save
   failures, **not** "HTTP 200 but the save logically failed" (needs an
-  app-level signal).
+  app-level signal). Extended, opt-in **failed-request payload capture**
+  (non-2xx/3xx, non-`/apis/` only) reads the request body from the *outgoing*
+  send arguments — not the response path — and keeps it only on failure; any
+  response-body capture is failure-only (safe `xhr.responseText` re-read, or a
+  `fetch` `clone()` on failure). These stay within the same controls: the app's
+  response is never touched, capture is metadata-only unless `capture_payload_raw`
+  is on, and nothing raw is persisted client-side (§6.6).
 
 - **H-04 (storage exhaustion → outage).** Loss of access to records is itself a
   catastrophic clinical event. Auto-reporting + SQL-trail + periodic sync are
