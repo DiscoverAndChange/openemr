@@ -89,10 +89,16 @@ This single choice delivers several requirements at once:
 
 The buffer lives in two places that mirror each other:
 
-- **Client buffer** (JS, in `sessionStorage` keyed on the top window) — holds
-  client-observed events: navigations, console errors, unhandled rejections,
-  AJAX/fetch failures, and later UX clicks. Survives frame navigation within
-  the tabbed UI.
+- **Client buffer** (JS, held **in memory on the long-lived top frame
+  window** — not in `localStorage`/`sessionStorage`) — holds client-observed
+  events: navigations, console errors, unhandled rejections, AJAX/fetch
+  failures, and later UX clicks. OpenEMR's top frame persists while child
+  frames navigate, so the buffer survives the tabbed UI without being written
+  to browser storage. This matters because the live buffer holds raw,
+  possibly-PHI breadcrumbs; keeping it in memory means **no PHI is ever
+  persisted client-side** (Section 6.6). Any copy that *is* persisted — the
+  offline/crash-report path (Section 9, item 6) — is the sanitized (safe-mode)
+  representation only.
 - **Server buffer** (PHP session, keyed by `session_tracker.uuid`) — holds
   server-observed events: page requests (`SCRIPT_NAME` + method + query +
   content-length), API responses with non-2xx/3xx status, and request
@@ -134,8 +140,10 @@ The client tracker installs:
   describe unexpected/clinically-wrong behavior and submit the current buffer.
 - **Debounce** by fingerprint (Section 4) before sending.
 - A **fail-safe guard**: the tracker must never report its own failures
-  (infinite-loop protection) and must degrade silently if the endpoint is
-  unreachable, buffering to `localStorage` for one retry.
+  (infinite-loop protection). If the endpoint is unreachable it retries once;
+  on continued failure it follows the offline path (Section 9, item 6) —
+  notify the user and offer a sanitized download — rather than silently
+  persisting PHI.
 
 ### 3.2 Server-side
 
@@ -248,6 +256,8 @@ profile {
     auto_report_http_error   : bool
     debounce_ms              : int      # default 10000–15000
     session_mode             : delta | full   # Section 5.3
+    local_crash_buffer_size  : int      # offline fallback debug store, safe-mode
+                                        # entries only (Section 9, item 6); 0 = off
 }
 ```
 
@@ -370,6 +380,22 @@ Two rules apply to **both** modes:
 
 The native schema is the contract; adapters are thin transforms over it.
 
+### 6.6 No PHI in client-side storage (hard rule)
+
+PHI must **never** be written to `localStorage`, `sessionStorage`, IndexedDB, or
+any other persistent browser store. A shared or unattended clinical workstation
+would turn any such copy into a confidentiality breach that outlives the
+session. Two rules follow and are enforced throughout the client design:
+
+1. The **live breadcrumb buffer stays in memory** on the top frame window
+   (Section 2) — it is transmitted on a trigger and never persisted to disk.
+2. **Anything persisted client-side is the sanitized (safe-mode) representation
+   only** — `key=<type:length>`, normalized URLs, and message-stripped stack
+   traces. This governs both the offline/retry copy and the optional local
+   crash-report store (Section 9, item 6). The browser therefore never holds a
+   raw value, even transiently on disk, and the raw/direct export is produced
+   only server-side.
+
 ---
 
 ## 7. Data model (proposed)
@@ -455,9 +481,26 @@ post-upgrade bug" and are cheap given the architecture above:
    server-side fatals land in the report without a separate hunt.
 5. **Reproduction context** — the active tab/frame and route at trigger time,
    so a triager can navigate straight to the screen.
-6. **Offline/retry queue** — if the report endpoint itself fails, buffer to
-   `localStorage` and retry once, so the capture of a server-down incident
-   isn't lost to the server being down.
+6. **Offline fallback & user-downloadable crash reports** — the report endpoint
+   failing is precisely the server-down incident we most want to capture, so
+   the fallback must not itself depend on the server or stash PHI on the client:
+   - **Retry once**, then stop — no infinite retry, no silent PHI hoarding.
+   - On continued failure, **notify the user** that an error occurred and could
+     not be transmitted, and **offer a downloadable report file — the sanitized
+     (safe-mode) export** — which the user can email to a system administrator
+     to aid diagnosis. It is safe-mode specifically *because* it leaves the
+     OpenEMR trust boundary via the user's mailbox: `key=<type:length>`
+     metadata, normalized URLs, message-stripped stack traces, no raw values.
+   - Optionally, where enabled for that user/role profile (Section 5), keep a
+     small **local crash-report ring buffer** (the last *X* reports) behind a
+     **debug/diagnostics setting**, so a user can later open it and download the
+     reports to send on. The ring buffer holds **safe-mode entries only**
+     (Section 6.6), is capped at *X* entries (oldest evicted), and is **off
+     unless the profile turns it on**.
+
+   None of these client-side artifacts contain PHI. The raw/direct export never
+   touches browser storage or a user's email — it is produced only server-side,
+   for super-users, and logged as a disclosure (Sections 6.4 and 7).
 7. **Retention & auto-purge** — a scheduled purge (configurable window) so the
    PHI store honors minimum-necessary and doesn't grow forever; model it on the
    `session_tracker` 7-day auto-prune.
@@ -481,6 +524,7 @@ post-upgrade bug" and are cheap given the architecture above:
 | PHI accumulates in a new store | High | Super-user ACL; encrypt payloads at rest (`CryptoGen`); metadata-only by default; retention/auto-purge; export disclosure logging; sanitized export as the default share path |
 | Runaway auto-reporting (error loop) | High | Fingerprint debounce + server-side per-session circuit breaker + global kill switch; tracker never reports its own failures |
 | Capturing POST bodies app-wide | High | Buffer-then-flush; metadata-only unless a profile opts into raw; never capture file contents or bodies over threshold (content-length + MIME only) |
+| PHI persisted in the browser | High | Live buffer stays in memory on the top frame; only the sanitized safe-mode representation is ever written to browser storage, downloaded, or emailed (Sections 6.6, 9.6); raw/direct export is server-side + super-user only |
 | "Log every SQL" cost | Medium | Bind extended/SQL-trail mode to targeted users only, time-boxed — never site-wide |
 | Session/buffer growth | Medium | Bounded ring buffer; delta mode; max report size |
 | Frameset/tab UI complexity | Medium | Anchor buffer to top window via `sessionStorage`; inject into top frame + children |
