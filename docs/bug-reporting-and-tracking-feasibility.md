@@ -603,14 +603,19 @@ comments.
 - **`mod_bugtracker_report`** — one filed report (manual or automatic).
   `id`, `uuid`, `issue_id` (fk), `site_id`, `created`, `report_type`
   (`manual` / `js_error` / `http_error` / `php_fatal`), `user_id`, `username`,
-  `auth_group` (role), `session_uuid` (fk `session_tracker.uuid`), `page_url`,
+  `auth_group` (role), `session_uuid` (**stored correlation value**, not an
+  enforced FK — see note), `page_url`,
   `normalized_url`, `http_status`, `request_method`, `content_length`,
   `mime_type`, `oe_version`, `patch_level`, `user_agent`, `user_description`
   (for manual reports), `capture_mode` (`delta`/`full`),
   `delta_since_report_id`, `payload_meta` (JSON: the `key=<type:len>`
   representation), `payload_raw_encrypted` (nullable; encrypted; extended only),
   `stack_trace` (longtext), `error_message_encrypted` (nullable; encrypted; kept
-  out of sanitized export), `status`, `severity`.
+  out of sanitized export), `status`, `severity`. Note: `session_uuid` is stored
+  **as a value** for correlation (Section 3.6), **not a hard dependency** —
+  `session_tracker` auto-prunes after 7 days, but the report keeps the UUID
+  regardless, so correlation and the report stay valid after the session row is
+  gone.
 - **`mod_bugtracker_breadcrumb`** — optional normalized breadcrumb rows (or
   store inline as JSON on the report).
   `id`, `report_id` (fk), `seq`, `occurred_at`, `kind` (`page`/`api`/
