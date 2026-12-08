@@ -20,6 +20,19 @@ out-of-band, read-only network-observer controls for H-01).
 
 ## 1. Executive summary
 
+> **Clinical safety & intended use.** This tool detects **technical** faults
+> (JavaScript errors, non-2xx/3xx HTTP responses, and failed clinical *saves* at
+> the transport level). It is **not a medical device**, makes no clinical
+> decisions, and is **not a clinical safety monitoring system.** It does not
+> detect clinical-*logic* faults (e.g. a wrong dose that raises no error), so
+> **absence of bug reports is not evidence that the system is clinically safe.**
+> Any concern that a patient has been, or could be, harmed must go to the
+> organization's **clinical incident reporting process**; the "Report a bug"
+> widget actively steers such concerns there and must never be treated as a
+> substitute for it. See the
+> [clinical safety hazard log](./bug-tracker-clinical-safety-hazard-log.md)
+> (Hazards H-05, H-12).
+
 **Verdict: feasible, and a good fit for OpenEMR's existing architecture.**
 
 The goal — follow a user from login to the moment something breaks (a
@@ -157,6 +170,11 @@ The client tracker installs:
   timestamp (the "pages a user hit" + "interval between actions" requirement).
 - A **"Report a bug" widget** — a small always-available control letting a user
   describe unexpected/clinically-wrong behavior and submit the current buffer.
+  It includes a triage prompt — *"could this have harmed, or could it harm, a
+  patient?"* — and when the user indicates a clinical risk it **routes them to
+  the organization's clinical incident reporting process** rather than silently
+  absorbing a safety event. The widget must never present itself as, or be
+  mistaken for, an incident-reporting channel (Hazard H-05).
 - **Debounce** by fingerprint (Section 4) before sending.
 - A **fail-safe guard**: the tracker must never report its own failures
   (infinite-loop protection). If the endpoint is unreachable it retries once;
@@ -661,6 +679,13 @@ post-upgrade bug" and are cheap given the architecture above:
     worktree stacks side by side, a captured report's normalized URL + stack
     fingerprint can be replayed against a clean master stack to answer
     "regression in this release or pre-existing?" quickly.
+11. **Non-blocking, deferred user notifications.** Any user-facing notification
+    (e.g. the offline-fallback "couldn't send — download this" prompt) must be
+    **non-modal, non-blocking, and dismissible**, must **never steal focus or
+    interrupt an in-progress clinical form**, and should be **deferred until the
+    user is idle or the current task completes** — never surfaced
+    mid-data-entry (e.g. during prescribing or ordering). A diagnostic prompt
+    must not itself cause task abandonment or lost clinical data (Hazard H-09).
 
 ---
 
