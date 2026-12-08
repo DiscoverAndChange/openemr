@@ -257,10 +257,11 @@ optional and off by default; the primary capture path is the breadcrumb buffer.
 
 ### 3.4 Extended mode: SQL / audit trail
 
-When a profile enables **extended mode**, a report additionally attaches the
-user's audit-log activity since their previous report: query the `log` table
-(joined to `api_log` on `api_log.log_id = log.id`) for rows matching the user +
-session within the window `[last_report_time, now]`.
+When a profile enables **extended mode**, a report additionally **links** (by
+reference, not copy — Section 7) the user's audit-log activity since their
+previous report: query the `log` table (joined to `api_log` on
+`api_log.log_id = log.id`) for rows matching the user + session within the
+window `[last_report_time, now]`.
 
 **Feasibility caveat worth stating plainly:** the "every SQL query" trail
 depends on `audit_events_query` (the global "log every SQL statement" switch)
@@ -615,10 +616,21 @@ comments.
   `id`, `report_id` (fk), `seq`, `occurred_at`, `kind` (`page`/`api`/
   `js_error`/`console`/`click`), `summary`, `detail_meta` (JSON),
   `interval_ms` (gap to previous — the "interval between actions").
-- **`mod_bugtracker_sql_trail`** — extended-mode SQL/audit trail.
-  `id`, `report_id` (fk), `log_id` (fk `log.id`), `occurred_at`, `category`,
-  `statement_encrypted`. (Sourced from the existing `log` table; encrypted
-  because it contains PHI bind values.)
+- **`mod_bugtracker_sql_trail`** — extended-mode SQL/audit trail, a **thin link
+  table only**: `id`, `report_id` (fk), `log_id` (fk `log.id`), `seq`. Per
+  review, it **does not duplicate the SQL text** — `occurred_at`, `category`,
+  and the statement itself are read from the joined `log` row on demand (the
+  statement already lives in `log.comments`). Pointing rather than copying gives
+  one source of truth, no second PHI copy to secure, and **preserves the
+  `log_comment_encrypt` tamper-evidence chain** (good for investigative
+  integrity, H-10). Two caveats: (1) the trail is only as durable as the `log`
+  rows — if `log` is purged by its own retention, old trails go empty, which is
+  acceptable for the live store; so (2) the **export materializes the SQL from
+  `log` at export time** so an export stays self-contained even if `log` is
+  later trimmed, applying the same `key=<type:length>` / sanitization rules for
+  the PHI-safe export (Section 6). (If zero extra storage is preferred, the link
+  table can be dropped entirely and the trail computed on demand from the
+  report's `[last_report_time, now]` window against `log` by user + session.)
 - **`mod_bugtracker_config_profile`** — named verbosity profiles (Section 5.2).
 - **`mod_bugtracker_role_profile`** — ARO group → profile assignment.
 - **`mod_bugtracker_export_log`** — audit of exports: `who`, `when`, `mode`
