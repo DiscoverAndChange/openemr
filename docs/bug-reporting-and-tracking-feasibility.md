@@ -617,18 +617,30 @@ comments.
   `js_error`/`console`/`click`), `summary`, `detail_meta` (JSON),
   `interval_ms` (gap to previous — the "interval between actions").
 - **`mod_bugtracker_sql_trail`** — extended-mode SQL/audit trail, a **thin link
-  table only**: `id`, `report_id` (fk), `log_id` (fk `log.id`), `seq`. Per
-  review, it **does not duplicate the SQL text** — `occurred_at`, `category`,
-  and the statement itself are read from the joined `log` row on demand (the
-  statement already lives in `log.comments`). Pointing rather than copying gives
-  one source of truth, no second PHI copy to secure, and **preserves the
-  `log_comment_encrypt` tamper-evidence chain** (good for investigative
-  integrity, H-10). Two caveats: (1) the trail is only as durable as the `log`
-  rows — if `log` is purged by its own retention, old trails go empty, which is
-  acceptable for the live store; so (2) the **export materializes the SQL from
-  `log` at export time** so an export stays self-contained even if `log` is
-  later trimmed, applying the same `key=<type:length>` / sanitization rules for
-  the PHI-safe export (Section 6). (If zero extra storage is preferred, the link
+  table only**: `id`, `report_id` (fk), `log_id` (**nullable soft reference** to
+  `log.id`), `seq`. Per review, it **does not duplicate the SQL text** —
+  `occurred_at`, `category`, and the statement itself are read from the joined
+  `log` row on demand (the statement already lives in `log.comments`). Pointing
+  rather than copying gives one source of truth, no second PHI copy to secure,
+  and **preserves the `log_comment_encrypt` tamper-evidence chain** (good for
+  investigative integrity, H-10).
+
+  **Graceful degradation.** `log_id` is a nullable soft reference (no enforcing
+  FK cascade), resolved by **LEFT JOIN** at read time, so the trail degrades
+  gracefully no matter how `log` was trimmed (DELETE, batch, or TRUNCATE): when
+  the referenced `log` rows have been purged — or `log_id` is null — the report
+  simply shows *"expanded SQL detail unavailable"*, while the report itself
+  (summary, breadcrumbs, stack, response body, payload metadata) stays fully
+  usable. A missing trail is never an error.
+
+  **Operational expectation.** Because the expanded detail lives only in `log`,
+  **bug reports should be triaged and resolved or archived within the `log`
+  retention window** (shorter when `audit_events_query` is enabled, since `log`
+  then rotates faster); the issue-status workflow (`mod_bugtracker_issue`)
+  supports this. While the `log` rows still exist, the **export materializes the
+  SQL from `log`** so an export stays self-contained even after `log` is later
+  trimmed, applying the same `key=<type:length>` / sanitization rules for the
+  PHI-safe export (Section 6). (If zero extra storage is preferred, the link
   table can be dropped entirely and the trail computed on demand from the
   report's `[last_report_time, now]` window against `log` by user + session.)
 - **`mod_bugtracker_config_profile`** — named verbosity profiles (Section 5.2).
@@ -744,7 +756,10 @@ post-upgrade bug" and are cheap given the architecture above:
    setting; the shipped default should nonetheless be a conservative non-blank
    value so unmonitored sites are protected by default. (Notifying an
    administrator at/near the threshold is a possible future enhancement, not
-   required for safety.)
+   required for safety.) Extended-mode SQL trails depend on the `log` table, so
+   reports should be triaged and **resolved or archived within the `log`
+   retention window** (Section 7); past that, expanded SQL detail degrades
+   gracefully to "unavailable" and the report remains otherwise intact.
 8. **Trend view** — reuse the telemetry/analytics surface to chart issues over
    time and spike-after-release, which is the explicit motivating use case.
 9. **Explicit non-goal: screenshots / full DOM snapshots.** Tempting, but a DOM
