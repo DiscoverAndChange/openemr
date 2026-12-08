@@ -6,10 +6,15 @@
 reporting and user-session tracking tool, intended to ship later as a custom
 module (`oe-module-bugtracker`). This document is the design artifact that
 precedes that module.
-**Companion:** [`bug-tracker-oss-tooling-analysis.md`](./bug-tracker-oss-tooling-analysis.md)
+**Companions:**
+[`bug-tracker-oss-tooling-analysis.md`](./bug-tracker-oss-tooling-analysis.md)
 — build-vs-buy analysis of existing OSS error-tracking stacks (Sentry,
 GlitchTip, Bugsink, OpenReplay, Highlight, Errbit) and why the backend is
 recommended native.
+[`bug-tracker-clinical-safety-hazard-log.md`](./bug-tracker-clinical-safety-hazard-log.md)
+— adversarial DCB0129-style clinical hazard assessment; **raises build-blocking
+findings** (notably: drop client-side `fetch`/`XHR` wrapping) that amend
+Sections 3, 6, 9, and 10 below.
 
 ---
 
