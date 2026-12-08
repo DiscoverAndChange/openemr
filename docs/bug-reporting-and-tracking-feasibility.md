@@ -6,6 +6,10 @@
 reporting and user-session tracking tool, intended to ship later as a custom
 module (`oe-module-bugtracker`). This document is the design artifact that
 precedes that module.
+**Companion:** [`bug-tracker-oss-tooling-analysis.md`](./bug-tracker-oss-tooling-analysis.md)
+— build-vs-buy analysis of existing OSS error-tracking stacks (Sentry,
+GlitchTip, Bugsink, OpenReplay, Highlight, Errbit) and why the backend is
+recommended native.
 
 ---
 
