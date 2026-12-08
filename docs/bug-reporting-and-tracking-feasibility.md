@@ -191,6 +191,68 @@ why extended mode should be bound to the **per-user targeting** in Section 5:
 turn SQL auditing on only for the specific user(s) you are actively debugging,
 time-boxed, and treat the captured statements as PHI on export.
 
+### 3.5 Client capture & recovery sequence
+
+The following ties together the live in-memory buffer (Section 3.1), the
+periodic safe-mode sync, the bug-trigger send path, and the reload/crash
+recovery (Section 9, item 6). The invariant to read off it: **raw detail only
+ever moves from memory straight to the server; anything that touches
+`localStorage` is the safe-mode representation.**
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as User (browser)
+    participant T as Tracker (top frame,<br/>in-memory RAW buffer)
+    participant L as localStorage<br/>(safe-mode shadow)
+    participant S as OpenEMR server<br/>(CSRF AJAX endpoint)
+
+    Note over T: Page load / login — tracker init
+    T->>L: read persisted safe-mode shadow
+    alt recovered trail present
+        T->>S: transmit recovered safe-mode trail
+        alt delivered
+            S-->>T: 200 OK
+            T->>L: clear shadow
+        else delivery fails
+            T-->>U: notify + offer safe-mode download
+        end
+    end
+
+    loop normal activity
+        U->>T: navigation / click / console error / AJAX non-2xx
+        T->>T: append RAW breadcrumb to in-memory buffer
+    end
+
+    loop every 30-60s (preventative safety net)
+        T->>T: reduce buffer to safe-mode representation
+        T->>L: write safe-mode shadow
+    end
+
+    alt bug trigger (manual report OR auto error)
+        T->>T: debounce by fingerprint
+        T->>S: POST full in-memory RAW detail (CSRF)
+        alt accepted
+            S-->>T: 200 OK (report stored + grouped)
+            opt delta session mode
+                T->>T: clear in-memory buffer
+            end
+        else send fails
+            T->>S: retry once
+            alt still failing
+                T-->>U: notify + offer safe-mode download to email admin
+            end
+        end
+    end
+
+    Note over U,T: hard reload / tab close / white-screen
+    alt JS still alive (pagehide / visibilitychange:hidden)
+        T->>L: fast SYNCHRONOUS flush of delta since last sync
+    else true crash / white-screen (JS engine dead)
+        Note over T,L: no exit handler runs —<br/>last periodic sync is the recovery point
+    end
+```
+
 ---
 
 ## 4. Debouncing and fingerprinting
