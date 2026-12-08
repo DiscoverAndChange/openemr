@@ -379,7 +379,13 @@ never DoS the database.
   hard cap on the report store's size, above which the module **refuses to write
   further reports** so the store can never threaten disk/EHR availability; this
   is fail-safe toward the EHR — it drops new diagnostics rather than risk the
-  clinical system. See Hazard H-04). Read at runtime via `OEGlobalsBag`.
+  clinical system. **Left blank, the cap is unlimited** — writes are not capped
+  and availability is governed entirely by operational controls
+  (disk monitoring / expansion), which is OPIT's configuration. Because blank
+  disables the module's own fail-safe, the shipped **default should be a
+  conservative non-blank value** so a site *without* disk monitoring is protected
+  out of the box, with blank as a deliberate opt-out. See Hazard H-04). Read at
+  runtime via `OEGlobalsBag`.
 - **Per-user opt-in** → a `GlobalSetting` created with `isUserSetting=true` is
   overridable per user in the `user_settings` table via `UserSettingsService`.
 - **Per-role** → a small module table mapping an ACL ARO group (role) to a
@@ -512,6 +518,14 @@ Two rules apply to **both** modes:
    `authorization`, `client_secret`, cookie, …). A direct export is for PHI
    debugging, not for leaking auth material.
 2. **Content-length and MIME type are always safe** and always included.
+
+**Safe-mode is risk-reduced, not anonymized.** The sanitized representation
+removes raw values, but `key=<type:length>` metadata combined with a timestamp,
+user role, normalized URL, and site can still **re-identify** a patient or
+encounter in a small cohort or for a rare presentation. Treat safe-mode exports
+as **still-sensitive** — appropriate to share with core maintainers or a trusted
+triager, but **not** as public, de-identified data, and not exempt from the
+confidentiality controls in Section 7 (Hazard H-08).
 
 ### 6.5 Export formats
 
@@ -687,8 +701,12 @@ post-upgrade bug" and are cheap given the architecture above:
    writes once reached** — a fail-safe stop that protects EHR availability by
    dropping new diagnostics rather than risking the clinical system (Hazard
    H-04). For OPIT-hosted sites this sits behind existing active disk monitoring
-   and operational controls. (Notifying an administrator at/near the threshold
-   is a possible future enhancement, not required for safety.)
+   and operational controls. **Left blank, the cap is unlimited** and
+   availability is deferred entirely to operational controls — the intended OPIT
+   setting; the shipped default should nonetheless be a conservative non-blank
+   value so unmonitored sites are protected by default. (Notifying an
+   administrator at/near the threshold is a possible future enhancement, not
+   required for safety.)
 8. **Trend view** — reuse the telemetry/analytics surface to chart issues over
    time and spike-after-release, which is the explicit motivating use case.
 9. **Explicit non-goal: screenshots / full DOM snapshots.** Tempting, but a DOM
@@ -714,6 +732,9 @@ post-upgrade bug" and are cheap given the architecture above:
 | Risk | Severity | Mitigation |
 |---|---|---|
 | PHI accumulates in a new store | High | Super-user ACL; encrypt payloads at rest (`CryptoGen`); metadata-only by default; retention/auto-purge; export disclosure logging; sanitized export as the default share path |
+| Observer affects a clinical response (H-01) | High | Passive, out-of-band observer: reads only response metadata, never the body, returns the original response untouched, synchronous in-memory enqueue, fail-open; four test-verified controls (§3.1, hazard log H-01) |
+| Clinical safety incident diverted from incident reporting (H-05) | High | "Report a bug" widget triage prompt routes patient-harm concerns to the clinical incident process; "technical faults only / not a safety-monitoring system" statement (§1, §3.1) |
+| Stored XSS on the super-admin review UI (H-07) | High | Contextual OpenEMR output-escaping (`text()`/`attr()`/`js_escape()` + Twig autoescape) of all captured client input on display (§8) |
 | Runaway auto-reporting (error loop) | High | Fingerprint debounce + server-side per-session circuit breaker + global kill switch; tracker never reports its own failures |
 | Capturing POST bodies app-wide | High | Buffer-then-flush; metadata-only unless a profile opts into raw; never capture file contents or bodies over threshold (content-length + MIME only) |
 | PHI persisted in the browser | High | Live buffer stays in memory on the top frame; only the sanitized safe-mode representation is ever written to browser storage, downloaded, or emailed (Sections 6.6, 9.6); raw/direct export is server-side + super-user only |

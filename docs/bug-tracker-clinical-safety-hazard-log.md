@@ -96,9 +96,13 @@ condition (below).
   likelihood low; for all sites, the module adds a **configurable hard size
   threshold on its own report store that refuses to write further reports once
   reached** — fail-safe toward the EHR, dropping diagnostics rather than risking
-  the clinical system. With that cap implemented and verified, H-04 is no longer
-  a build-blocker. (Optional future enhancement: notify an administrator at or
-  near the threshold — not required for safety.)
+  the clinical system. A **blank threshold means unlimited writes**, deferring
+  availability entirely to operational disk controls (OPIT's configuration);
+  because that disables the module's own fail-safe, the shipped **default should
+  be a conservative non-blank cap** so a site without such controls is protected
+  out of the box, with blank as a deliberate opt-out. With the cap implemented
+  and verified, H-04 is no longer a build-blocker. (Optional future enhancement:
+  notify an administrator at or near the threshold — not required for safety.)
 
 - **H-07 (stored XSS on the super-admin UI).** The review UI consumes
   attacker-influenceable input (anything a client can POST) and is viewed by
@@ -150,9 +154,11 @@ hazard, not a software defect, and no amount of code quality mitigates it.
 **Containment & limits (H-04)**
 - Hard, fail-safe caps: per-session/per-interval auto-report ceiling (circuit
   breaker); a **configurable maximum size for the report store that refuses
-  further writes once reached** (the deployer sets the threshold; fail-safe
-  toward the EHR — diagnostics are dropped before the clinical system is put at
-  risk); `localStorage` byte ceiling; and SQL-trail time-boxing. A global kill
+  further writes once reached** (the deployer sets the threshold; blank =
+  unlimited, deferring to operational disk controls; the shipped default should
+  be a conservative non-blank cap; fail-safe toward the EHR — diagnostics are
+  dropped before the clinical system is put at risk); `localStorage` byte
+  ceiling; and SQL-trail time-boxing. A global kill
   switch that **hard-offs all capture**, verified to do so. For OPIT-hosted
   sites these module controls sit behind existing active disk monitoring and
   operational controls; independent disk/row-count alarms remain advisable.
