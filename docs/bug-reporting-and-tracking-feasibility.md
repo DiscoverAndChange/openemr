@@ -96,9 +96,10 @@ The buffer lives in two places that mirror each other:
   frames navigate, so the buffer survives the tabbed UI without being written
   to browser storage. This matters because the live buffer holds raw,
   possibly-PHI breadcrumbs; keeping it in memory means **no PHI is ever
-  persisted client-side** (Section 6.6). Any copy that *is* persisted — the
-  offline/crash-report path (Section 9, item 6) — is the sanitized (safe-mode)
-  representation only.
+  persisted client-side** (Section 6.6). A **safe-mode shadow** of the buffer is
+  synced to browser storage periodically so breadcrumbs survive a hard reload or
+  an uncaught white-screen, but that shadow is the sanitized representation only
+  (Section 9, item 6).
 - **Server buffer** (PHP session, keyed by `session_tracker.uuid`) — holds
   server-observed events: page requests (`SCRIPT_NAME` + method + query +
   content-length), API responses with non-2xx/3xx status, and request
@@ -387,8 +388,10 @@ any other persistent browser store. A shared or unattended clinical workstation
 would turn any such copy into a confidentiality breach that outlives the
 session. Two rules follow and are enforced throughout the client design:
 
-1. The **live breadcrumb buffer stays in memory** on the top frame window
-   (Section 2) — it is transmitted on a trigger and never persisted to disk.
+1. The **live (raw) breadcrumb buffer stays in memory** on the top frame window
+   (Section 2) — it is transmitted on a trigger and never persisted to disk. A
+   **safe-mode shadow** of it *is* persisted for crash/reload recovery (Section
+   9, item 6), but only ever in the sanitized representation — see rule 2.
 2. **Anything persisted client-side is the sanitized (safe-mode) representation
    only** — `key=<type:length>`, normalized URLs, and message-stripped stack
    traces. This governs both the offline/retry copy and the optional local
@@ -481,26 +484,46 @@ post-upgrade bug" and are cheap given the architecture above:
    server-side fatals land in the report without a separate hunt.
 5. **Reproduction context** — the active tab/frame and route at trigger time,
    so a triager can navigate straight to the screen.
-6. **Offline fallback & user-downloadable crash reports** — the report endpoint
-   failing is precisely the server-down incident we most want to capture, so
-   the fallback must not itself depend on the server or stash PHI on the client:
-   - **Retry once**, then stop — no infinite retry, no silent PHI hoarding.
-   - On continued failure, **notify the user** that an error occurred and could
-     not be transmitted, and **offer a downloadable report file — the sanitized
-     (safe-mode) export** — which the user can email to a system administrator
-     to aid diagnosis. It is safe-mode specifically *because* it leaves the
-     OpenEMR trust boundary via the user's mailbox: `key=<type:length>`
-     metadata, normalized URLs, message-stripped stack traces, no raw values.
-   - Optionally, where enabled for that user/role profile (Section 5), keep a
-     small **local crash-report ring buffer** (the last *X* reports) behind a
-     **debug/diagnostics setting**, so a user can later open it and download the
-     reports to send on. The ring buffer holds **safe-mode entries only**
-     (Section 6.6), is capped at *X* entries (oldest evicted), and is **off
-     unless the profile turns it on**.
+6. **Crash/reload survival, offline fallback & downloadable reports** — three
+   related needs share one mechanism: a **persisted safe-mode shadow of the
+   breadcrumb buffer**. The live buffer is in memory (Section 2), so a hard
+   reload, a white-screen the tracker failed to catch, or a tab close would
+   otherwise lose the trail. To survive that *without ever persisting PHI*:
+   - **Periodic sync (preventative — the real safety net).** Every 30–60s the
+     tracker reduces the in-memory buffer to its **safe-mode representation**
+     (`key=<type:length>`, normalized URLs, message-stripped stacks — Section 6)
+     and writes it to `localStorage`. This is what survives a genuine
+     crash/white-screen, because in that case the JS engine is dead and **no
+     unload handler is guaranteed to run** — so the interval sync, not the exit
+     handler, is the mechanism we actually rely on.
+   - **Fast flush on exit.** On `pagehide` / `visibilitychange:hidden` (more
+     reliable than `beforeunload`, and bfcache/mobile-safe) the tracker flushes
+     **only the delta since the last periodic sync** — a small, synchronous
+     `localStorage` write — so a reload captures the latest activity without the
+     handler doing enough work to make the browser appear to hang. Keeping the
+     safe-mode form continuously pre-serialized is what makes both the periodic
+     and the exit write cheap.
+   - **Recovery on next load.** On init the tracker rehydrates any persisted
+     safe-mode buffer, attempts to transmit it to the server (so a
+     reload-after-crash auto-delivers the recovered trail), and clears the copy
+     once delivered.
+   - **Offline fallback.** If transmission still fails after one retry, the
+     tracker **notifies the user** and **offers the safe-mode report as a
+     download** to email to a system administrator — safe-mode specifically
+     because it leaves the OpenEMR trust boundary via the user's mailbox.
+   - **Debug crash-report store.** Where enabled for the user/role profile
+     (Section 5, `local_crash_buffer_size`), the last *X* safe-mode reports are
+     retained behind a **debug/diagnostics setting** for the user to download
+     later.
 
-   None of these client-side artifacts contain PHI. The raw/direct export never
-   touches browser storage or a user's email — it is produced only server-side,
-   for super-users, and logged as a disclosure (Sections 6.4 and 7).
+   Constraints that keep this safe and fast: the persisted store is **safe-mode
+   only** (Section 6.6) and **capped** (ring buffer, oldest evicted, with a byte
+   ceiling to stay under storage quota); the exit flush is delta-only and
+   synchronous. Recovered breadcrumbs are therefore **lower-fidelity by
+   design** — metadata, not raw values — which is the accepted trade for never
+   holding PHI on the client. The raw/direct export still never touches browser
+   storage or email (server-side, super-user, logged as a disclosure — Sections
+   6.4 and 7).
 7. **Retention & auto-purge** — a scheduled purge (configurable window) so the
    PHI store honors minimum-necessary and doesn't grow forever; model it on the
    `session_tracker` 7-day auto-prune.
@@ -525,6 +548,7 @@ post-upgrade bug" and are cheap given the architecture above:
 | Runaway auto-reporting (error loop) | High | Fingerprint debounce + server-side per-session circuit breaker + global kill switch; tracker never reports its own failures |
 | Capturing POST bodies app-wide | High | Buffer-then-flush; metadata-only unless a profile opts into raw; never capture file contents or bodies over threshold (content-length + MIME only) |
 | PHI persisted in the browser | High | Live buffer stays in memory on the top frame; only the sanitized safe-mode representation is ever written to browser storage, downloaded, or emailed (Sections 6.6, 9.6); raw/direct export is server-side + super-user only |
+| Exit-flush hangs or misses | Low–Medium | The periodic 30–60s safe-mode sync is the real safety net (survives true crashes where no handler runs); the exit flush is delta-only, synchronous `localStorage`, on `pagehide`/`visibilitychange` so it can't stall the unload |
 | "Log every SQL" cost | Medium | Bind extended/SQL-trail mode to targeted users only, time-boxed — never site-wide |
 | Session/buffer growth | Medium | Bounded ring buffer; delta mode; max report size |
 | Frameset/tab UI complexity | Medium | Anchor buffer to top window via `sessionStorage`; inject into top frame + children |
