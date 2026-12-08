@@ -375,7 +375,11 @@ never DoS the database.
   `GlobalsService::createSection()/appendToSection()` with `GlobalSetting`
   objects (the `oe-module-healthlink` `addGlobalSettings()` pattern). Keys
   prefixed `bugtracker_` (e.g. `bugtracker_debounce_ms`,
-  `bugtracker_default_profile`). Read at runtime via `OEGlobalsBag`.
+  `bugtracker_default_profile`, and `bugtracker_store_max_bytes` — a configurable
+  hard cap on the report store's size, above which the module **refuses to write
+  further reports** so the store can never threaten disk/EHR availability; this
+  is fail-safe toward the EHR — it drops new diagnostics rather than risk the
+  clinical system. See Hazard H-04). Read at runtime via `OEGlobalsBag`.
 - **Per-user opt-in** → a `GlobalSetting` created with `isUserSetting=true` is
   overridable per user in the `user_settings` table via `UserSettingsService`.
 - **Per-role** → a small module table mapping an ACL ARO group (role) to a
@@ -605,6 +609,16 @@ installer (the `oe-module-healthlink` `HealthLinkPermissionsInstaller` /
 granularity — super-users still pass automatically. For the initial release,
 super-user-only, as requested.
 
+**Hostile input / output escaping (Hazard H-07).** Everything the review UI
+displays — stack traces, breadcrumbs, URLs, and user descriptions — is
+client-submitted and therefore untrusted. All such values are **contextually
+output-escaped when rendered**, following standard OpenEMR practice: the
+`text()` / `attr()` / `js_escape()` escaping helpers for the correct context
+(HTML body, attribute, inline JS, URL) and Twig autoescaping in templates.
+Escaping is applied on **output**, per context — not as input sanitization —
+so a crafted stack trace or description cannot execute in the super-user's
+session.
+
 ---
 
 ## 9. Additional capabilities worth including
@@ -668,7 +682,13 @@ post-upgrade bug" and are cheap given the architecture above:
    6.4 and 7).
 7. **Retention & auto-purge** — a scheduled purge (configurable window) so the
    PHI store honors minimum-necessary and doesn't grow forever; model it on the
-   `session_tracker` 7-day auto-prune.
+   `session_tracker` 7-day auto-prune. Paired with a **configurable maximum
+   store size** (`bugtracker_store_max_bytes`, Section 5) that **refuses further
+   writes once reached** — a fail-safe stop that protects EHR availability by
+   dropping new diagnostics rather than risking the clinical system (Hazard
+   H-04). For OPIT-hosted sites this sits behind existing active disk monitoring
+   and operational controls. (Notifying an administrator at/near the threshold
+   is a possible future enhancement, not required for safety.)
 8. **Trend view** — reuse the telemetry/analytics surface to chart issues over
    time and spike-after-release, which is the explicit motivating use case.
 9. **Explicit non-goal: screenshots / full DOM snapshots.** Tempting, but a DOM

@@ -58,9 +58,15 @@ residual risk assumes the controls in Section 4 are implemented.
 
 Four hazards sit at **Unacceptable (4–5)** on initial rating and are, in my
 view as reviewer, the ones to escalate. They share a theme: *the instrumentation
-endangering the clinical system itself.* H-01 has since been **accepted subject
-to the Section 4 controls** (below); the remaining three stay as build-blockers
-until designed out.
+endangering the clinical system itself.* Following review (see the per-hazard
+dispositions below), **H-01, H-04 and H-07 are accepted subject to the Section 4
+controls** (out-of-band observer / configurable fail-safe store cap / standard
+OpenEMR output escaping); **H-02/H-03 (global handler & performance)** remain the
+hazards to verify before release, dischargeable once the fail-open and
+performance controls in Section 4 are implemented and tested under load. In every
+case the controls become **safety requirements with test or operational
+evidence**, not optional hardening. H-05 is a separate, non-technical governance
+condition (below).
 
 - **H-01 (network interception) — reviewed and ACCEPTED with mandatory
   controls (no longer a build-blocker).** The initial recommendation was to
@@ -84,14 +90,26 @@ until designed out.
 
 - **H-04 (storage exhaustion → outage).** Loss of access to records is itself a
   catastrophic clinical event. Auto-reporting + SQL-trail + periodic sync are
-  three independent ways to fill a store. Hard caps and a global kill switch
-  are necessary but not sufficient unless they are **fail-safe and tested
-  under load**.
+  three independent ways to fill a store, so hard caps and a global kill switch
+  must be **fail-safe and tested under load**. **Disposition:** for OPIT-hosted
+  sites, active disk monitoring and operational controls already keep the
+  likelihood low; for all sites, the module adds a **configurable hard size
+  threshold on its own report store that refuses to write further reports once
+  reached** — fail-safe toward the EHR, dropping diagnostics rather than risking
+  the clinical system. With that cap implemented and verified, H-04 is no longer
+  a build-blocker. (Optional future enhancement: notify an administrator at or
+  near the threshold — not required for safety.)
 
 - **H-07 (stored XSS on the super-admin UI).** The review UI consumes
   attacker-influenceable input (anything a client can POST) and is viewed by
-  the one account that can do anything. This is a classic high-value target and
-  must be treated as hostile input end to end.
+  the one account that can do anything — a classic high-value target.
+  **Disposition:** all captured client-submitted fields are treated as
+  untrusted and **contextually output-escaped when displayed**, following
+  standard OpenEMR practice (the `text()` / `attr()` / `js_escape()` helpers for
+  the correct context and Twig autoescaping). Applied consistently across every
+  render context (HTML body, attribute, inline JS, URL) — on output, not as
+  input sanitisation — H-07's residual risk is **Acceptable (1)** and it is no
+  longer a build-blocker.
 
 - **H-02 / H-03 (global handler & performance).** Any code on every page in a
   live EHR must be provably incapable of degrading or destabilising it.
@@ -131,15 +149,23 @@ hazard, not a software defect, and no amount of code quality mitigates it.
 
 **Containment & limits (H-04)**
 - Hard, fail-safe caps: per-session/per-interval auto-report ceiling (circuit
-  breaker), DB row/size quota with oldest-eviction, `localStorage` byte ceiling,
-  and SQL-trail time-boxing. A global kill switch that **hard-offs all capture**
-  and is verified to do so. Disk/row-count alarms independent of the module.
+  breaker); a **configurable maximum size for the report store that refuses
+  further writes once reached** (the deployer sets the threshold; fail-safe
+  toward the EHR — diagnostics are dropped before the clinical system is put at
+  risk); `localStorage` byte ceiling; and SQL-trail time-boxing. A global kill
+  switch that **hard-offs all capture**, verified to do so. For OPIT-hosted
+  sites these module controls sit behind existing active disk monitoring and
+  operational controls; independent disk/row-count alarms remain advisable.
+  (Threshold-approaching notification is a possible future enhancement, not a
+  safety requirement.)
 
 **Hostile-input handling (H-07, H-13)**
-- Treat every client-submitted field as untrusted: contextual output-encoding
-  in the admin UI, CSP, strict schema validation on the endpoint, CSRF on the
-  endpoint. `site_id` scoping asserted on every read, write, and export path
-  (ideally a scoped repository, not ad-hoc checks).
+- Treat every client-submitted field as untrusted: **contextual output-escaping
+  in the admin UI following standard OpenEMR practice** (`text()` / `attr()` /
+  `js_escape()` helpers, Twig autoescaping), CSP, strict schema validation on
+  the endpoint, and CSRF on the endpoint. `site_id` scoping asserted on every
+  read, write, and export path (ideally a scoped repository, not ad-hoc
+  checks).
 
 **Clinical governance (H-05, H-12)** — *these are conditions of use, not code*
 - The "Report a bug" widget must carry **explicit text steering genuine
@@ -186,9 +212,11 @@ controls — with four changes I would require before any build starts:**
    4.** Detecting failed clinical saves is itself a safety requirement; the
    controls — chiefly *never touch the response body* — remove the
    data-corruption mechanism rather than merely reducing its likelihood.
-2. **Make fail-open and a tested, fail-safe kill switch explicit, non-negotiable
-   requirements** (H-02, H-03, H-04).
-3. **Specify hostile-input handling for the admin UI and endpoint** (H-07).
+2. **Make fail-open, a tested fail-safe kill switch, and a configurable
+   fail-safe report-store size cap explicit, non-negotiable requirements**
+   (H-02, H-03, H-04).
+3. **Contextually output-escape all captured client input in the admin UI
+   (standard OpenEMR practice) and validate/CSRF-protect the endpoint** (H-07).
 4. **Add the clinical-incident-channel steering and the "technical faults only"
    statement** (H-05, H-12) — a governance control the code cannot provide.
 
